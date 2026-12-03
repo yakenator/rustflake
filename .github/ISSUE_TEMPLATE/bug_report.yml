@@ -1,0 +1,46 @@
+name: Bug report / 버그 신고
+description: Something does not work as documented. / 문서대로 동작하지 않을 때.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ **Never paste passwords, tokens, private keys or session ids.** / **비밀번호·토큰·개인 키·세션 id 는 붙이지 마세요.**
+        For problems that only happen with Snowflake, please use the "Snowflake compatibility" form instead.
+  - type: input
+    id: client-version
+    attributes:
+      label: rustflake-client version / 클라이언트 판
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Server / 서버
+      placeholder: "YakLake (version, if known) / Snowflake"
+    validations:
+      required: true
+  - type: input
+    id: rust
+    attributes:
+      label: Rust version and OS / Rust 판·운영체제
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened / 무엇이 일어났나
+      description: Include the full error text. / 오류 글 전체를 넣어 주세요.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce / 재현 방법
+      description: Smallest code and SQL that show the problem. / 가장 작은 재현 코드·SQL.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect? / 기대한 결과

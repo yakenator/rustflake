@@ -1,0 +1,13 @@
+rustflake
+Copyright 2026 The rustflake Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+rustflake is an independent, community-driven open-source project. It is not
+affiliated with, endorsed by, or sponsored by Snowflake Inc. "Snowflake" is a
+trademark of Snowflake Inc., used here only to describe which servers this
+client aims to work with.
+
+The client was written from public standards (HTTP, TLS, JSON, Apache Arrow
+IPC, RFC 7519 JSON Web Tokens with RS256) and from the behavior of the YakLake
+server. No Snowflake documentation text or Snowflake source code is copied.

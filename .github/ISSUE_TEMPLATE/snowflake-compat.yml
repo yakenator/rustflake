@@ -1,0 +1,79 @@
+name: Snowflake compatibility (beta) / Snowflake 호환
+description: Something does not work (or is missing) when connecting to Snowflake. / Snowflake 에서 안 되거나 없는 기능.
+title: "[snowflake] "
+labels: ["snowflake-compat"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing the beta! Reports like this are how a feature moves from "beta" to "tested".
+
+        ⚠️ **Never paste passwords, tokens, private keys, passphrases, session ids or account URLs you consider private.**
+        Replace them with `***` before submitting.
+
+        베타를 시험해 주셔서 고맙습니다. ⚠️ **비밀번호·토큰·개인 키·암호·세션 id 는 절대 붙이지 마세요** — `***` 로 바꿔 주세요.
+  - type: input
+    id: client-version
+    attributes:
+      label: rustflake-client version / 클라이언트 판
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: rust
+    attributes:
+      label: Rust version and OS / Rust 판·운영체제
+      placeholder: "rustc 1.89.0, Ubuntu 24.04"
+  - type: dropdown
+    id: auth
+    attributes:
+      label: Authentication method / 인증 방식
+      options:
+        - Password / 비밀번호
+        - Key pair — PKCS#8 / 키 쌍 — PKCS#8
+        - Key pair — encrypted PKCS#8 / 키 쌍 — 암호 걸린 PKCS#8
+        - Key pair — PKCS#1 / 키 쌍 — PKCS#1
+        - Other (please describe) / 기타
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area / 영역
+      options:
+        - Login / 로그인
+        - Query or binds / 질의·바인드
+        - Result decoding (types, Arrow, JSON) / 결과 읽기
+        - Large results (chunks) / 큰 결과(조각)
+        - Session (renewal, heartbeat, close) / 세션
+        - PUT / GET
+        - Other / 기타
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Original error / 원래 오류
+      description: The full error text as printed — code, SQLSTATE, message, query id if any. / 찍힌 오류 그대로(코드·SQLSTATE·메시지·queryId).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: sql
+    attributes:
+      label: SQL to reproduce / 재현 SQL
+      description: The smallest SQL (and Rust snippet, if relevant) that shows the problem. Use made-up data. / 가장 작은 재현 SQL(필요하면 Rust 코드), 지어낸 데이터로.
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect? / 기대한 결과
+  - type: checkboxes
+    id: no-secrets
+    attributes:
+      label: Secrets / 비밀 값
+      options:
+        - label: I removed passwords, tokens, keys and session ids from this report. / 비밀번호·토큰·키·세션 id 를 지웠습니다.
+          required: true
