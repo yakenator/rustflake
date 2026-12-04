@@ -31,7 +31,7 @@ protocol Snowflake serves. No ODBC driver, no JVM and no client library to insta
 
 ```toml
 [dependencies]
-rustflake-client = "0.1"
+rustflake-client = "0.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -107,6 +107,28 @@ arguments and logs; read them from the environment or a secrets store.
 same protocol but the maintainers have not tested it against Snowflake — reports from Snowflake users are what move a
 row from beta to tested.
 
+### Data types
+
+Every row decodes to the same `Value`s whether the result came as JSON or as Arrow.
+
+| Server type | `Value` | Column information | YakLake | Snowflake (beta) |
+|---|---|---|---|---|
+| NUMBER | `Number(Decimal)` — exact, up to 38 digits | `precision`, `scale` | ✅ tested | 🧪 beta |
+| FLOAT | `Float(f64)` | | ✅ tested | 🧪 beta |
+| VARCHAR | `Text` | `length` | ✅ tested | 🧪 beta |
+| BOOLEAN | `Boolean` | | ✅ tested | 🧪 beta |
+| DATE, TIME, TIMESTAMP_NTZ / _LTZ / _TZ | `Date`, `Time`, `TimestampNtz`, `TimestampLtz` (UTC), `TimestampTz` (own offset) | `scale` | ✅ tested | 🧪 beta |
+| BINARY | `Binary` | `length` | ✅ tested | 🧪 beta |
+| VARIANT, OBJECT, ARRAY, MAP | `Variant(serde_json::Value)` | | ✅ tested | 🧪 beta |
+| VECTOR(INT, n), VECTOR(FLOAT, n) | `Variant` — a JSON array of n integers or floats; the length and element type are checked | `vector_dimension`, `vector_element` | ✅ tested (0.2) | 🧪 beta |
+| DECFLOAT | `Text` — exact decimal text (`0.3`, `1E+200`) | `precision` 38 | ✅ tested (0.2) | 🧪 beta |
+| UUID | `Text` (lower case) | `length` 36 | ✅ tested (0.2) | 🧪 beta |
+| IPADDRESS | `Text` | `length` 39 | ✅ tested (0.2) | 🧪 beta |
+| GEOGRAPHY, GEOMETRY | GeoJSON → `Variant`, WKT / EWKT → `Text`, WKB / EWKB → `Binary` (by the session's output format) | `ext_type_name` `GEOGRAPHY` / `GEOMETRY` | ✅ tested (0.2) | 🧪 beta |
+
+`Column` and `Value` are `#[non_exhaustive]` since 0.2, so later releases can describe new types without breaking
+your code.
+
 ### Result formats
 
 By default the client asks a YakLake server for Arrow: queries arrive as Arrow (also available raw through
@@ -172,7 +194,7 @@ Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 ```toml
 [dependencies]
-rustflake-client = "0.1"
+rustflake-client = "0.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -214,6 +236,27 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 "시험함" 은 실제 YakLake 서버로 시험을 돌린 기능, "베타" 는 같은 프로토콜로 동작하지만 관리자가 Snowflake 에서 시험하지
 않은 기능입니다. Snowflake 사용자의 이슈가 베타를 "시험함" 으로 옮깁니다.
+
+### 자료형
+
+결과가 JSON 으로 오든 Arrow 로 오든 같은 `Value` 로 읽힙니다.
+
+| 서버 형 | `Value` | 열 정보 | YakLake | Snowflake(베타) |
+|---|---|---|---|---|
+| NUMBER | `Number(Decimal)` — 정확한 값, 38자리까지 | `precision`, `scale` | ✅ 시험함 | 🧪 베타 |
+| FLOAT | `Float(f64)` | | ✅ 시험함 | 🧪 베타 |
+| VARCHAR | `Text` | `length` | ✅ 시험함 | 🧪 베타 |
+| BOOLEAN | `Boolean` | | ✅ 시험함 | 🧪 베타 |
+| DATE, TIME, TIMESTAMP_NTZ·_LTZ·_TZ | `Date`, `Time`, `TimestampNtz`, `TimestampLtz`(UTC), `TimestampTz`(값의 오프셋) | `scale` | ✅ 시험함 | 🧪 베타 |
+| BINARY | `Binary` | `length` | ✅ 시험함 | 🧪 베타 |
+| VARIANT, OBJECT, ARRAY, MAP | `Variant(serde_json::Value)` | | ✅ 시험함 | 🧪 베타 |
+| VECTOR(INT, n), VECTOR(FLOAT, n) | `Variant` — 정수 또는 실수 n개의 JSON 배열, 길이·원소 형을 검사합니다 | `vector_dimension`, `vector_element` | ✅ 시험함(0.2) | 🧪 베타 |
+| DECFLOAT | `Text` — 정확한 10진 글(`0.3`, `1E+200`) | `precision` 38 | ✅ 시험함(0.2) | 🧪 베타 |
+| UUID | `Text`(소문자) | `length` 36 | ✅ 시험함(0.2) | 🧪 베타 |
+| IPADDRESS | `Text` | `length` 39 | ✅ 시험함(0.2) | 🧪 베타 |
+| GEOGRAPHY, GEOMETRY | GeoJSON → `Variant`, WKT·EWKT → `Text`, WKB·EWKB → `Binary`(세션의 출력 형식대로) | `ext_type_name` `GEOGRAPHY`·`GEOMETRY` | ✅ 시험함(0.2) | 🧪 베타 |
+
+0.2 부터 `Column`·`Value` 는 `#[non_exhaustive]` 입니다 — 다음 판에서 새 형을 더해도 여러분의 코드가 깨지지 않게.
 
 ### 이슈·기여
 

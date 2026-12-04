@@ -17,13 +17,18 @@ use crate::value::Value;
 use crate::{Error, Result};
 
 /// One result column.
+///
+/// The struct is `#[non_exhaustive]`: the server may describe more about a column in later releases, and new fields
+/// can be added without breaking your code. Columns come from [`QueryResult::columns`] and [`Row::columns`]; to make
+/// one yourself (for example in a test), start from [`Column::new`] and set the public fields.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Column {
     /// Column name.
     pub name: String,
-    /// Server type name, lower case (`fixed`, `text`, `timestamp_tz`, …).
+    /// Server type name, lower case (`fixed`, `text`, `timestamp_tz`, `vector`, `decfloat`, …).
     pub type_name: String,
-    /// Precision of a NUMBER.
+    /// Precision of a NUMBER (38 for a DECFLOAT).
     pub precision: Option<u32>,
     /// Scale of a NUMBER; fractional-second digits of a TIME or TIMESTAMP.
     pub scale: Option<u32>,
@@ -31,6 +36,31 @@ pub struct Column {
     pub length: Option<u64>,
     /// Whether the column can be NULL.
     pub nullable: bool,
+    /// Extended type name (rowtype `extTypeName`), for types that `type_name` alone does not tell apart:
+    /// `GEOGRAPHY` and `GEOMETRY` (their values arrive as `object`, `text` or `binary` depending on the output
+    /// format), `FILE`. `None` for other columns.
+    pub ext_type_name: Option<String>,
+    /// Dimension of a VECTOR column (rowtype `vectorDimension`); `None` for other columns.
+    pub vector_dimension: Option<u32>,
+    /// Element type of a VECTOR column (`fixed` for INT, `real` for FLOAT); `None` for other columns.
+    pub vector_element: Option<String>,
+}
+
+impl Column {
+    /// A nullable column with only a name and a server type name; every other field is `None`.
+    pub fn new(name: impl Into<String>, type_name: impl Into<String>) -> Self {
+        Column {
+            name: name.into(),
+            type_name: type_name.into(),
+            precision: None,
+            scale: None,
+            length: None,
+            nullable: true,
+            ext_type_name: None,
+            vector_dimension: None,
+            vector_element: None,
+        }
+    }
 }
 
 impl From<&RowType> for Column {
@@ -42,6 +72,9 @@ impl From<&RowType> for Column {
             scale: r.scale,
             length: r.length,
             nullable: r.nullable,
+            ext_type_name: r.ext_type_name.clone(),
+            vector_dimension: r.vector_dimension,
+            vector_element: r.vector_element().map(str::to_string),
         }
     }
 }
@@ -391,6 +424,43 @@ mod tests {
         assert!(rows[1].get(1).unwrap().is_null());
         assert_eq!(rows[2].get(1).unwrap().as_str(), Some("c"));
         assert_eq!(b.columns[1].length, Some(16));
+    }
+
+    #[test]
+    fn columns_carry_ext_type_and_vector_shape() {
+        let data: ResultData = serde_json::from_value(json!({
+            "queryId": "q2", "statementTypeId": 4096, "queryResultFormat": "json",
+            "rowtype": [
+                {"name": "G", "type": "object", "nullable": true, "extTypeName": "GEOGRAPHY"},
+                {"name": "V", "type": "vector", "nullable": true, "vectorDimension": 2,
+                 "fields": [{"name": "", "type": "real", "nullable": false}]},
+                {"name": "D", "type": "decfloat", "precision": 38, "nullable": true}
+            ],
+            "rowset": [["{\"type\": \"Point\", \"coordinates\": [1, 2]}", "[4,0.1]", "1E+200"]],
+            "total": 1
+        }))
+        .unwrap();
+        let b = RowBuilder::new(data.rowtype.clone());
+        let mut rows = Vec::new();
+        b.json_rows(data.rowset, &mut rows).unwrap();
+        let cols = rows[0].columns();
+        assert_eq!(cols[0].ext_type_name.as_deref(), Some("GEOGRAPHY"));
+        assert_eq!(cols[0].vector_dimension, None);
+        assert_eq!(cols[1].vector_dimension, Some(2));
+        assert_eq!(cols[1].vector_element.as_deref(), Some("real"));
+        assert_eq!(cols[1].ext_type_name, None);
+        assert_eq!(cols[2].precision, Some(38));
+        assert_eq!(
+            rows[0].values(),
+            &[
+                Value::Variant(json!({"type": "Point", "coordinates": [1, 2]})),
+                Value::Variant(json!([4.0, 0.1])),
+                Value::Text("1E+200".into()),
+            ]
+        );
+        let mut c = Column::new("X", "fixed");
+        c.precision = Some(10);
+        assert!(c.nullable && c.scale.is_none() && c.ext_type_name.is_none());
     }
 
     #[test]

@@ -13,8 +13,24 @@
 //! | `timestamp_tz` | [`Value::TimestampTz`] (an instant with the value's own offset) |
 //! | `binary` | [`Value::Binary`] |
 //! | `variant`, `object`, `array`, `map` | [`Value::Variant`] (`serde_json::Value`) |
+//! | `vector` (VECTOR(INT, n), VECTOR(FLOAT, n)) | [`Value::Variant`] — a JSON array of n numbers: integers for INT, floats for FLOAT (each the value of the shortest text of the 32-bit float, so `0.1` stays `0.1`) |
+//! | `decfloat` (DECFLOAT) | [`Value::Text`] — exact decimal text such as `0.3`, `-12.5` or `1E+200` ([`Decimal`] cannot hold such exponents) |
 //!
-//! 결과 값과 10진수. 서버 형과 [`Value`] 의 짝은 위 표와 같다.
+//! Some types arrive under one of the types above; [`Column`](crate::Column) tells them apart:
+//!
+//! | Type | Arrives as | Column |
+//! |---|---|---|
+//! | UUID | `text` → [`Value::Text`] (lower-case `8-4-4-4-12`) | `length` 36 |
+//! | IPADDRESS | `text` → [`Value::Text`] | `length` 39 |
+//! | GEOGRAPHY, GEOMETRY | GeoJSON: `object` → [`Value::Variant`] · WKT/EWKT: `text` → [`Value::Text`] · WKB/EWKB: `binary` → [`Value::Binary`] | `ext_type_name` `GEOGRAPHY` / `GEOMETRY` |
+//!
+//! A VECTOR value is checked against the column: the number of elements must equal `vector_dimension` and each element
+//! must fit the element type, or the result is refused with [`Error::Protocol`](crate::Error::Protocol) — a vector is
+//! never cut or padded.
+//!
+//! 결과 값과 10진수. 서버 형과 [`Value`] 의 짝은 위 표와 같다. VECTOR 는 JSON 배열(INT=정수, FLOAT=f32 의 가장 짧은 글 값),
+//! DECFLOAT 는 정확한 10진 글이다. UUID·IPADDRESS·GEOGRAPHY·GEOMETRY 는 다른 형으로 오고, 열 정보([`Column`](crate::Column))로
+//! 가른다.
 
 use std::fmt;
 
@@ -95,7 +111,11 @@ impl fmt::Display for Decimal {
 }
 
 /// One result value.
+///
+/// The enum is `#[non_exhaustive]` so that later releases can add variants for new server types without breaking your
+/// code: a `match` on it needs a `_ =>` arm.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Value {
     /// NULL.
     Null,
@@ -105,7 +125,7 @@ pub enum Value {
     Number(Decimal),
     /// FLOAT.
     Float(f64),
-    /// VARCHAR.
+    /// VARCHAR, and types sent as text (DECFLOAT, UUID, IPADDRESS, GEOGRAPHY/GEOMETRY as WKT).
     Text(String),
     /// BINARY.
     Binary(Vec<u8>),
@@ -119,7 +139,7 @@ pub enum Value {
     TimestampLtz(DateTime<Utc>),
     /// TIMESTAMP_TZ.
     TimestampTz(DateTime<FixedOffset>),
-    /// VARIANT, OBJECT, ARRAY or MAP.
+    /// VARIANT, OBJECT, ARRAY, MAP or VECTOR (a JSON array of numbers).
     Variant(serde_json::Value),
 }
 

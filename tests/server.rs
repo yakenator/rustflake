@@ -23,8 +23,8 @@
 use std::time::Duration;
 
 use rustflake_client::{
-    params, Config, Connection, Decimal, Error, Param, Params, Protocol, ResultFormat, Value,
-    WireFormat,
+    params, Column, Config, Connection, Decimal, Error, Param, Params, Protocol, QueryResult,
+    ResultFormat, Value, WireFormat,
 };
 
 const SKIP: &str =
@@ -433,4 +433,395 @@ async fn put_then_copy_into() {
     c.execute(&format!("DROP TABLE {t}"), ()).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     c.close().await.unwrap();
+}
+
+/// 같은 서버에 Arrow·JSON 연결 둘.
+async fn format_pair() -> (Connection, Connection) {
+    let a = Connection::connect(with_password().result_format(ResultFormat::Arrow))
+        .await
+        .expect("Arrow login");
+    let j = Connection::connect(with_password().result_format(ResultFormat::Json))
+        .await
+        .expect("JSON login");
+    (a, j)
+}
+
+/// 같은 SELECT 를 두 연결에서 돌려 열 정보와 모든 칸이 같은지 보고, Arrow 연결의 결과를 돌려준다.
+async fn same_in_both(a: &Connection, j: &Connection, sql: &str) -> QueryResult {
+    let ra = a
+        .query(sql, ())
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    let rj = j
+        .query(sql, ())
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    assert_eq!(rj.format, WireFormat::Json, "{sql}");
+    assert_eq!(ra.columns, rj.columns, "{sql}: columns");
+    let va: Vec<&[Value]> = ra.rows.iter().map(|r| r.values()).collect();
+    let vj: Vec<&[Value]> = rj.rows.iter().map(|r| r.values()).collect();
+    assert_eq!(va, vj, "{sql}: Arrow and JSON decode to the same values");
+    ra
+}
+
+fn rows_of(r: &QueryResult) -> Vec<Vec<Value>> {
+    r.rows.iter().map(|row| row.values().to_vec()).collect()
+}
+
+fn column<'a>(r: &'a QueryResult, name: &str) -> &'a Column {
+    r.columns
+        .iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no column {name}"))
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.to_string())
+}
+
+fn num(i: i64) -> Value {
+    Value::Number(Decimal::new(i.into(), 0))
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// Arrow 연결에서 열들의 Arrow 형(정말 Arrow 로 왔는지 보는 증거).
+async fn arrow_types(a: &Connection, sql: &str) -> Vec<String> {
+    let batches = a
+        .query_arrow(sql, ())
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    batches[0]
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.data_type().to_string())
+        .collect()
+}
+
+/// UUID and IPADDRESS arrive as normalized text over Arrow and JSON; text binds compare as those types.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a running YakLake server (RUSTFLAKE_TEST_URL)"]
+async fn uuid_and_ipaddress() {
+    let (a, j) = format_pair().await;
+    let t = table("ADDR");
+    a.execute(
+        &format!("CREATE OR REPLACE TABLE {t} (ID INT, U UUID, A IPADDRESS)"),
+        (),
+    )
+    .await
+    .unwrap();
+    a.execute(
+        &format!(
+            "INSERT INTO {t} VALUES \
+             (1, '7F00E1D2-35C4-4A8B-9E6F-102938475601', '2001:0DB8:0000:0000:0000:0000:0000:0001'), \
+             (2, '0c9a3e57-8b21-4f60-a4d2-6e1f0b7c3d95', '::FFFF:192.0.2.9'), (3, NULL, NULL), \
+             (4, 'ffffffff-ffff-ffff-ffff-ffffffffffff', 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe')"
+        ),
+        (),
+    )
+    .await
+    .unwrap();
+    let r = same_in_both(&a, &j, &format!("SELECT ID, U, A FROM {t} ORDER BY ID")).await;
+    assert_eq!(r.format, WireFormat::Arrow);
+    assert_eq!(
+        rows_of(&r),
+        vec![
+            vec![
+                num(1),
+                text("7f00e1d2-35c4-4a8b-9e6f-102938475601"),
+                text("2001:db8::1")
+            ],
+            vec![
+                num(2),
+                text("0c9a3e57-8b21-4f60-a4d2-6e1f0b7c3d95"),
+                text("192.0.2.9")
+            ],
+            vec![num(3), Value::Null, Value::Null],
+            vec![
+                num(4),
+                text("ffffffff-ffff-ffff-ffff-ffffffffffff"),
+                text("ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe")
+            ],
+        ]
+    );
+    let (u, ip) = (column(&r, "U"), column(&r, "A"));
+    assert_eq!(
+        (u.type_name.as_str(), u.length, u.ext_type_name.as_deref()),
+        ("text", Some(36), None)
+    );
+    assert_eq!(
+        (
+            ip.type_name.as_str(),
+            ip.length,
+            ip.ext_type_name.as_deref()
+        ),
+        ("text", Some(39), None)
+    );
+    let types = arrow_types(&a, &format!("SELECT U, A FROM {t}")).await;
+    assert!(types.iter().all(|t| t == "Utf8"), "{types:?}");
+    let hit = a
+        .query(
+            &format!("SELECT ID FROM {t} WHERE U = ? OR A = ? ORDER BY ID"),
+            params!["7F00E1D2-35C4-4A8B-9E6F-102938475601", "::ffff:c000:209"],
+        )
+        .await
+        .unwrap();
+    let ids: Vec<i64> = hit.rows.iter().map(|r| int(r.get(0).unwrap())).collect();
+    assert_eq!(ids, vec![1, 2]);
+    let r = same_in_both(
+        &a,
+        &j,
+        "SELECT 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::UUID AS U, TO_IPADDRESS('198.51.100.1') AS V4, \
+         '0:0:0:0:0:0:0:1'::IPADDRESS AS V6",
+    )
+    .await;
+    assert_eq!(
+        rows_of(&r),
+        vec![vec![
+            text("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+            text("198.51.100.1"),
+            text("::1")
+        ]]
+    );
+    a.execute(&format!("DROP TABLE {t}"), ()).await.unwrap();
+    a.close().await.unwrap();
+    j.close().await.unwrap();
+}
+
+/// VECTOR(INT) and VECTOR(FLOAT) arrive as JSON arrays of the element type, with dimension and element type in the
+/// column information.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a running YakLake server (RUSTFLAKE_TEST_URL)"]
+async fn vector_values() {
+    let (a, j) = format_pair().await;
+    let t = table("VEC");
+    a.execute(
+        &format!("CREATE OR REPLACE TABLE {t} (ID INT, VI VECTOR(INT, 3), VF VECTOR(FLOAT, 2))"),
+        (),
+    )
+    .await
+    .unwrap();
+    for sql in [
+        format!("INSERT INTO {t} SELECT 1, [1, -2, 3]::VECTOR(INT, 3), [1.5, -0.25]::VECTOR(FLOAT, 2)"),
+        format!(
+            "INSERT INTO {t} SELECT 3, [7, -2147483648, 2147483647]::VECTOR(INT, 3), [4, 0.1]::VECTOR(FLOAT, 2)"
+        ),
+        format!("INSERT INTO {t} (ID) VALUES (2)"),
+    ] {
+        a.execute(&sql, ()).await.unwrap();
+    }
+    // 서버가 어느 형식을 고르든(YakLake 는 VECTOR 가 든 결과를 JSON 으로 보낸다) 값은 같아야 한다.
+    let r = same_in_both(&a, &j, &format!("SELECT ID, VI, VF FROM {t} ORDER BY ID")).await;
+    assert_eq!(
+        rows_of(&r),
+        vec![
+            vec![
+                num(1),
+                Value::Variant(serde_json::json!([1, -2, 3])),
+                Value::Variant(serde_json::json!([1.5, -0.25]))
+            ],
+            vec![num(2), Value::Null, Value::Null],
+            vec![
+                num(3),
+                Value::Variant(serde_json::json!([7, i32::MIN, i32::MAX])),
+                Value::Variant(serde_json::json!([4.0, 0.1]))
+            ],
+        ]
+    );
+    let (vi, vf) = (column(&r, "VI"), column(&r, "VF"));
+    assert_eq!(
+        (
+            vi.type_name.as_str(),
+            vi.vector_dimension,
+            vi.vector_element.as_deref()
+        ),
+        ("vector", Some(3), Some("fixed"))
+    );
+    assert_eq!(
+        (
+            vf.type_name.as_str(),
+            vf.vector_dimension,
+            vf.vector_element.as_deref()
+        ),
+        ("vector", Some(2), Some("real"))
+    );
+    let plain = a
+        .query(&format!("SELECT ID FROM {t} ORDER BY ID"), ())
+        .await
+        .unwrap();
+    assert_eq!(plain.format, WireFormat::Arrow, "results without VECTOR");
+    let r = same_in_both(
+        &a,
+        &j,
+        &format!(
+            "SELECT VECTOR_L1_DISTANCE(VI, [0, 0, 0]::VECTOR(INT, 3)) AS L1 FROM {t} WHERE ID = 1"
+        ),
+    )
+    .await;
+    assert_eq!(rows_of(&r), vec![vec![Value::Float(6.0)]]);
+    a.execute(&format!("DROP TABLE {t}"), ()).await.unwrap();
+    a.close().await.unwrap();
+    j.close().await.unwrap();
+}
+
+/// GEOGRAPHY and GEOMETRY in each output format: GeoJSON → Variant, WKT/EWKT → Text, WKB/EWKB → Binary, with
+/// `ext_type_name` telling them apart from plain OBJECT, VARCHAR and BINARY columns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a running YakLake server (RUSTFLAKE_TEST_URL)"]
+async fn geography_and_geometry_output_formats() {
+    let (a, j) = format_pair().await;
+    let t = table("GEO");
+    a.execute(
+        &format!("CREATE OR REPLACE TABLE {t} (K INT, G GEOGRAPHY, M GEOMETRY)"),
+        (),
+    )
+    .await
+    .unwrap();
+    a.execute(
+        &format!(
+            "INSERT INTO {t} VALUES (1, 'POINT(-122.35 37.55)', 'SRID=3857;POINT(3 4)'), (2, NULL, NULL)"
+        ),
+        (),
+    )
+    .await
+    .unwrap();
+    let bin = |h: &str| Value::Binary(hex(h));
+    let cases = [
+        (
+            "GeoJSON",
+            "object",
+            Value::Variant(serde_json::json!({"coordinates": [-122.35, 37.55], "type": "Point"})),
+            Value::Variant(serde_json::json!({"coordinates": [3, 4], "type": "Point"})),
+        ),
+        (
+            "WKT",
+            "text",
+            text("POINT(-122.35 37.55)"),
+            text("POINT(3 4)"),
+        ),
+        (
+            "EWKT",
+            "text",
+            text("SRID=4326;POINT(-122.35 37.55)"),
+            text("SRID=3857;POINT(3 4)"),
+        ),
+        (
+            "WKB",
+            "binary",
+            bin("01010000006666666666965EC06666666666C64240"),
+            bin("010100000000000000000008400000000000001040"),
+        ),
+        (
+            "EWKB",
+            "binary",
+            bin("0101000020E61000006666666666965EC06666666666C64240"),
+            bin("0101000020110F000000000000000008400000000000001040"),
+        ),
+    ];
+    for (format, wire_type, g, m) in cases {
+        for c in [&a, &j] {
+            for kind in ["GEOGRAPHY", "GEOMETRY"] {
+                c.execute(
+                    &format!("ALTER SESSION SET {kind}_OUTPUT_FORMAT = '{format}'"),
+                    (),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        let r = same_in_both(&a, &j, &format!("SELECT K, G, M FROM {t} ORDER BY K")).await;
+        assert_eq!(r.format, WireFormat::Arrow, "{format}");
+        assert_eq!(
+            rows_of(&r),
+            vec![vec![num(1), g, m], vec![num(2), Value::Null, Value::Null]],
+            "{format}"
+        );
+        for (name, ext) in [("G", "GEOGRAPHY"), ("M", "GEOMETRY")] {
+            let c = column(&r, name);
+            assert_eq!(
+                (c.type_name.as_str(), c.ext_type_name.as_deref()),
+                (wire_type, Some(ext)),
+                "{format}"
+            );
+        }
+        let want = if wire_type == "binary" {
+            "Binary"
+        } else {
+            "Utf8"
+        };
+        let types = arrow_types(&a, &format!("SELECT G, M FROM {t} WHERE K = 1")).await;
+        assert!(types.iter().all(|t| t == want), "{format}: {types:?}");
+    }
+    a.execute(&format!("DROP TABLE {t}"), ()).await.unwrap();
+    a.close().await.unwrap();
+    j.close().await.unwrap();
+}
+
+/// DECFLOAT arrives as exact decimal text, the same from JSON cells and from the Arrow struct form.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a running YakLake server (RUSTFLAKE_TEST_URL)"]
+async fn decfloat_values() {
+    let (a, j) = format_pair().await;
+    let sql = "SELECT DECFLOAT '0.1' + DECFLOAT '0.2' AS S, DECFLOAT '1' / DECFLOAT '3' AS THIRD, \
+               DECFLOAT '1E+100' * DECFLOAT '1E+100' AS BIGGER, DECFLOAT '1E-50' * DECFLOAT '2' AS TINY, \
+               DECFLOAT '-12345678901234567890123456789012345678' AS NEG38, \
+               DECFLOAT '99999999999999999999999999999999999999' AS MAX38, DECFLOAT '-1.5E+40' AS E40, \
+               DECFLOAT '0' AS Z, CAST(NULL AS DECFLOAT) AS N";
+    let r = same_in_both(&a, &j, sql).await;
+    assert_eq!(r.format, WireFormat::Arrow);
+    assert_eq!(
+        rows_of(&r),
+        vec![vec![
+            text("0.3"),
+            text("0.33333333333333333333333333333333333333"),
+            text("1E+200"),
+            text("2E-50"),
+            text("-12345678901234567890123456789012345678"),
+            text("99999999999999999999999999999999999999"),
+            text("-1.5E+40"),
+            text("0"),
+            Value::Null,
+        ]]
+    );
+    let c = column(&r, "THIRD");
+    assert_eq!((c.type_name.as_str(), c.precision), ("decfloat", Some(38)));
+    let types = arrow_types(&a, sql).await;
+    assert!(types.iter().all(|t| t.starts_with("Struct")), "{types:?}");
+    let t = table("DEC");
+    a.execute(
+        &format!("CREATE OR REPLACE TABLE {t} (K INT, D DECFLOAT)"),
+        (),
+    )
+    .await
+    .unwrap();
+    a.execute(
+        &format!(
+            "INSERT INTO {t} VALUES (1, '0.1'), (2, '-12.5'), (3, NULL), (4, 2.75), (5, '1.50')"
+        ),
+        (),
+    )
+    .await
+    .unwrap();
+    let r = same_in_both(&a, &j, &format!("SELECT K, D FROM {t} ORDER BY K")).await;
+    assert_eq!(
+        rows_of(&r),
+        vec![
+            vec![num(1), text("0.1")],
+            vec![num(2), text("-12.5")],
+            vec![num(3), Value::Null],
+            vec![num(4), text("2.75")],
+            vec![num(5), text("1.5")],
+        ]
+    );
+    let r = same_in_both(&a, &j, &format!("SELECT SUM(D) AS T, AVG(D) AS M FROM {t}")).await;
+    assert_eq!(rows_of(&r), vec![vec![text("-8.15"), text("-2.0375")]]);
+    a.execute(&format!("DROP TABLE {t}"), ()).await.unwrap();
+    a.close().await.unwrap();
+    j.close().await.unwrap();
 }

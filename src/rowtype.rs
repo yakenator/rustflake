@@ -26,6 +26,36 @@ pub(crate) struct RowType {
     /// NULL 이 될 수 있는가(칸이 없으면 true — 모르면 NULL 을 허용하는 쪽으로).
     #[serde(default = "yes")]
     pub nullable: bool,
+    /// 확장 형 이름(`extTypeName`): `GEOGRAPHY`·`GEOMETRY`·`FILE` 처럼 `type` 만으로는 가를 수 없는 형. 없으면 None.
+    #[serde(rename = "extTypeName", default)]
+    pub ext_type_name: Option<String>,
+    /// VECTOR 의 차원(`vectorDimension`). VECTOR 가 아니면 None.
+    #[serde(rename = "vectorDimension", default)]
+    pub vector_dimension: Option<u32>,
+    /// 안쪽 필드(`fields`): VECTOR 는 원소 하나(원소 형), 구조형 ARRAY·OBJECT·MAP 은 그 필드들. 없으면 None.
+    #[serde(default)]
+    pub fields: Option<Vec<FieldType>>,
+}
+
+/// rowtype `fields` 의 항목 하나 — 이 클라이언트는 형만 읽는다(이름·길이 같은 다른 칸은 무시).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct FieldType {
+    /// 소문자 형 이름(`fixed`·`real` …).
+    #[serde(rename = "type", default)]
+    pub type_name: String,
+}
+
+impl RowType {
+    /// VECTOR 열의 원소 형 이름(`fields` 의 첫 항목 — `fixed` = INT, `real` = FLOAT). VECTOR 가 아니거나 없으면 None.
+    pub(crate) fn vector_element(&self) -> Option<&str> {
+        if !self.type_name.eq_ignore_ascii_case("vector") {
+            return None;
+        }
+        self.fields
+            .as_ref()
+            .and_then(|f| f.first())
+            .map(|f| f.type_name.as_str())
+    }
 }
 
 fn yes() -> bool {
@@ -52,5 +82,33 @@ mod tests {
             serde_json::from_value(serde_json::json!({"name": "C", "type": "text"})).unwrap();
         assert_eq!(bare.length, None);
         assert!(bare.nullable);
+        assert_eq!(bare.ext_type_name, None);
+        assert_eq!(bare.vector_dimension, None);
+        assert_eq!(bare.fields, None);
+        assert_eq!(bare.vector_element(), None);
+    }
+
+    #[test]
+    fn ext_type_and_vector_shape_are_read() {
+        let geo: RowType = serde_json::from_value(serde_json::json!({
+            "name": "G", "type": "object", "nullable": true, "extTypeName": "GEOGRAPHY"
+        }))
+        .unwrap();
+        assert_eq!(geo.ext_type_name.as_deref(), Some("GEOGRAPHY"));
+        assert_eq!(geo.vector_element(), None);
+        let vec: RowType = serde_json::from_value(serde_json::json!({
+            "name": "V", "type": "vector", "nullable": true, "vectorDimension": 3,
+            "fields": [{"name": "", "type": "real", "nullable": false, "length": null,
+                        "precision": null, "scale": null}]
+        }))
+        .unwrap();
+        assert_eq!(vec.vector_dimension, Some(3));
+        assert_eq!(vec.vector_element(), Some("real"));
+        // 구조형의 fields 는 VECTOR 원소가 아니다.
+        let obj: RowType = serde_json::from_value(serde_json::json!({
+            "name": "O", "type": "object", "fields": [{"name": "k", "type": "fixed"}]
+        }))
+        .unwrap();
+        assert_eq!(obj.vector_element(), None);
     }
 }
